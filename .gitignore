@@ -1,0 +1,3 @@
+.coordination/
+*.config.json
+.DS_Store
