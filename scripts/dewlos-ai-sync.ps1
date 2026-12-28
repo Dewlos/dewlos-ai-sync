@@ -18,7 +18,8 @@ param(
   [object[]]$RemainingArgs = @(),
 
   [switch]$UpdateLedgers,
-  [switch]$Log
+  [switch]$Log,
+  [switch]$Init
 )
 
 Set-StrictMode -Version Latest
@@ -1318,6 +1319,70 @@ function Invoke-DewlosLedger {
     Write-Output 'BLOCKED: Google Drive ledger transport unavailable (no mount and Drive API auth failed).'
   }
   if (-not $apply) { Write-Output 'No files modified.' }
+}
+
+function Initialize-DewlosAiSync {
+  $root = Split-Path -Parent $PSScriptRoot
+  $configPath = Join-Path $root 'config\dewlos-ai-sync.config.json'
+  $templatePath = Join-Path $root 'config\dewlos-ai-sync.example.json'
+  $promptsPath = Join-Path $root 'prompts'
+
+  & gh auth status 2>&1 | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    Write-Output 'GitHub CLI: authenticated'
+  } else {
+    Write-Warning 'GitHub CLI: authentication unavailable. Run gh auth login separately.'
+  }
+
+  if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+    $answer = Read-Host 'Local configuration exists. Overwrite? [y/N]'
+    if ($answer -ne 'y' -and $answer -ne 'Y') {
+      Write-Output 'Existing configuration preserved.'
+      return
+    }
+  }
+
+  $defaults = Get-Content -LiteralPath $templatePath -Raw | ConvertFrom-Json
+  $devRoot = Read-Host 'dev_root [V:\Projects\Dev]'
+  if (-not $devRoot) { $devRoot = 'V:\Projects\Dev' }
+  $driveInbox = Read-Host "drive_inbox_name [$($defaults.drive_inbox_name)]"
+  if (-not $driveInbox) { $driveInbox = $defaults.drive_inbox_name }
+  $ledgerFolder = Read-Host "ledger_folder_name [$($defaults.ledger_folder_name)]"
+  if (-not $ledgerFolder) { $ledgerFolder = $defaults.ledger_folder_name }
+  $repos = Read-Host 'tracked_repos (comma-separated; optional)'
+  $tracked = @($repos -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+  $config = [ordered]@{
+    schema_version = '1.0'
+    dev_root = $devRoot
+    drive_inbox_name = $driveInbox
+    ledger_folder_name = $ledgerFolder
+    tracked_repos = $tracked
+  }
+  $config | ConvertTo-Json -Depth 5 |
+    Set-Content -LiteralPath $configPath -Encoding UTF8
+
+  if (-not (Test-Path -LiteralPath $promptsPath)) {
+    New-Item -ItemType Directory -Path $promptsPath | Out-Null
+  }
+  foreach ($agent in @('gemini-desktop', 'vscode-copilot', 'm365-copilot')) {
+    $promptPath = Join-Path $promptsPath ($agent + '.md')
+    if (-not (Test-Path -LiteralPath $promptPath)) {
+      @(
+        "# $agent coordination prompt"
+        ''
+        'Read the latest coordination ledgers before starting work.'
+        'Check repo-status.json, ai-handoff-latest.md, and active-decisions.md.'
+        'Record completed work, verification, blockers, and next steps with dewlos -Log.'
+      ) | Set-Content -LiteralPath $promptPath -Encoding ASCII
+    }
+  }
+  Write-Output "Initialized local configuration: $configPath"
+}
+
+if ($Init -or $Command -eq 'init') {
+  Initialize-DewlosAiSync
+  return
 }
 
 if ($UpdateLedgers) {
